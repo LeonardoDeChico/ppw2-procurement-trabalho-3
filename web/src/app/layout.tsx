@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import SeletorUsuario from "./seletor-usuario";
+import GatilhoFalhaGlobal from "./gatilho-falha-global";
 
 export const metadata: Metadata = {
   title: "Procurement | Solicitação de Compras Corporativas",
@@ -18,6 +19,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
             </a>
             <nav className="menu">
               <a href="/">Requisições</a>
+              <a href="/diagnostico">Diagnóstico</a>
               <a href="/nova" className="botao-nav">
                 + Nova
               </a>
@@ -27,6 +29,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
             </nav>
           </div>
         </header>
+        <GatilhoFalhaGlobal />
         <main className="container">{children}</main>
         <footer className="rodape">
           <p>PPW2 — Trabalho 3 · Solicitação de Compras Corporativas (Procurement)</p>

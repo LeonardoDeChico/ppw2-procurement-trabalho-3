@@ -22,10 +22,23 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
   const [mensagem, setMensagem] = useState("");
   const [justificativa, setJustificativa] = useState("");
   const [cotacao, setCotacao] = useState({ fornecedor: "", valorUnitario: "", prazoDias: "", observacao: "" });
+  const [falhaCarregamento, setFalhaCarregamento] = useState<Error | null>(null);
 
   useEffect(() => {
-    buscarRequisicao(id).then(setRequisicao).catch((e) => setErro(e.message));
+    buscarRequisicao(id)
+      .then(setRequisicao)
+      .catch((e) => {
+        // TypeError = fetch nem chegou na API (fora do ar / rede). Ai vai para o error.tsx.
+        // Erros de regra (404, 403...) continuam aparecendo na propria tela.
+        if (e instanceof TypeError) {
+          setFalhaCarregamento(new Error(`API de compras indisponível ao carregar ${codigo(id)}`, { cause: e }));
+        } else {
+          setErro(e.message);
+        }
+      });
   }, [id]);
+
+  if (falhaCarregamento) throw falhaCarregamento;
 
   /** Executa uma chamada, atualiza a tela e mostra sucesso ou o erro vindo da API. */
   async function rodar(chamada: () => Promise<Requisicao>, sucesso: string) {
