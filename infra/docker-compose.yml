@@ -1,0 +1,79 @@
+# GlitchTip local (compativel com a API do Sentry)
+#
+# Portas usadas no host:
+#   3000 -> frontend Next.js
+#   8000 -> backend NestJS (API do procurement)
+#   8001 -> GlitchTip (este arquivo)
+# Postgres e Redis NAO publicam porta no host, so conversam pela rede interna
+# do compose. Assim nao brigam com um Postgres/Redis que ja esteja instalado na maquina.
+
+x-glitchtip-env: &glitchtip-env
+  DATABASE_URL: postgres://glitchtip:glitchtip@postgres:5432/glitchtip
+  VALKEY_URL: redis://redis:6379/0
+  REDIS_URL: redis://redis:6379/0
+  SECRET_KEY: ${GLITCHTIP_SECRET_KEY:-troque-por-uma-chave-gerada-com-openssl-rand-hex-32}
+  PORT: 8000
+  GLITCHTIP_DOMAIN: http://localhost:8001
+  DEFAULT_FROM_EMAIL: glitchtip@localhost
+  EMAIL_URL: consolemail://
+  ENABLE_USER_REGISTRATION: "True"
+  ENABLE_ORGANIZATION_CREATION: "True"
+
+x-glitchtip-depends: &glitchtip-depends
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+name: glitchtip
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    command: -c max_locks_per_transaction=512
+    environment:
+      POSTGRES_USER: glitchtip
+      POSTGRES_PASSWORD: glitchtip
+      POSTGRES_DB: glitchtip
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U glitchtip -d glitchtip"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  web:
+    image: glitchtip/glitchtip:6
+    depends_on: *glitchtip-depends
+    environment: *glitchtip-env
+    ports:
+      - "8001:8000"
+    volumes:
+      - uploads:/code/uploads
+    restart: unless-stopped
+
+  worker:
+    image: glitchtip/glitchtip:6
+    command: ./bin/run-worker
+    depends_on: *glitchtip-depends
+    environment:
+      <<: *glitchtip-env
+      SKIP_INIT: "True"
+    volumes:
+      - uploads:/code/uploads
+    restart: unless-stopped
+
+volumes:
+  pg-data:
+  uploads:
