@@ -54,6 +54,140 @@ para fazer cada papel do fluxo.
 
 ---
 
+## Resiliência e monitoramento de erros (GlitchTip)
+
+O frontend manda as exceções para um **GlitchTip** rodando em Docker. O GlitchTip usa o mesmo protocolo
+do Sentry, então a integração é feita com o SDK oficial `@sentry/nextjs`.
+
+### Portas
+
+| Serviço | Porta no host |
+| ------- | ------------- |
+| Frontend Next.js | 3000 |
+| Backend NestJS | 8000 |
+| GlitchTip (web) | **8001** |
+| PostgreSQL / Redis do GlitchTip | nenhuma (só rede interna do compose) |
+
+O GlitchTip ficou na **8001** porque a 8000 já é da API. O Postgres e o Redis não publicam porta,
+para não conflitar com instalações locais.
+
+### 1. Subir o GlitchTip (WSL 2 / Linux)
+
+Requisito: Docker Engine com o plugin `docker compose` (ou Docker Desktop com integração WSL ligada).
+
+No terminal do WSL, dentro da pasta do repositório:
+
+```bash
+cd infra
+
+# chave secreta do Django (opcional, mas recomendado)
+echo "GLITCHTIP_SECRET_KEY=$(openssl rand -hex 32)" > .env
+
+docker compose pull
+docker compose up -d
+
+# migração inicial do banco (o web também roda as migrações ao subir; este comando garante e mostra o resultado)
+docker compose exec web ./manage.py migrate
+
+docker compose ps
+```
+
+O arquivo [`infra/docker-compose.yml`](infra/docker-compose.yml) sobe 4 serviços:
+
+| Serviço | Imagem | Função |
+| ------- | ------ | ------ |
+| `postgres` | `postgres:17-alpine` | banco do GlitchTip (eventos, projetos, usuários) |
+| `redis` | `redis:7-alpine` | fila e cache |
+| `web` | `glitchtip/glitchtip:6` | painel + API que recebe os eventos |
+| `worker` | `glitchtip/glitchtip:6` | processa a fila de eventos em segundo plano |
+
+Comandos úteis:
+
+```bash
+docker compose logs -f web worker   # acompanhar a chegada dos eventos
+docker compose down                 # parar (mantém os dados)
+docker compose down -v              # parar e apagar os volumes (começa do zero)
+```
+
+### 2. Criar o projeto no GlitchTip
+
+1. Acesse **http://localhost:8001** e clique em **Register** para criar a conta de administrador.
+2. Crie uma **organização** (ex.: `ppw2`).
+3. Crie um **projeto** com a plataforma **JavaScript → Next.js** (ex.: `procurement-web`).
+4. Em **Settings → Projects → procurement-web → Client Keys (DSN)** copie a DSN, no formato
+   `http://<chave_publica>@localhost:8001/<id_do_projeto>`.
+
+### 3. Configurar o Next.js
+
+```bash
+cd web
+cp .env.example .env.local
+```
+
+Edite o `web/.env.local` e cole a DSN nas duas variáveis:
+
+```env
+NEXT_PUBLIC_API_URL=http://localhost:8000
+NEXT_PUBLIC_SENTRY_DSN=http://<chave_publica>@localhost:8001/1
+SENTRY_DSN=http://<chave_publica>@localhost:8001/1
+```
+
+Depois é só rodar normalmente (`npm install` e `npm run dev`). O ambiente enviado ao GlitchTip
+vem do `NODE_ENV`: **development** com `npm run dev` e **production** com `npm run build && npm start`.
+
+> No Windows, se o Next roda fora do WSL, `localhost:8001` funciona do mesmo jeito: o WSL 2 encaminha a porta.
+
+### Arquivos da integração
+
+| Arquivo | O que faz |
+| ------- | --------- |
+| `web/src/instrumentation-client.ts` | `Sentry.init` no navegador |
+| `web/sentry.server.config.ts` | `Sentry.init` no runtime Node (Server Components / Server Actions) |
+| `web/sentry.edge.config.ts` | `Sentry.init` no runtime Edge |
+| `web/src/instrumentation.ts` | carrega a config certa de cada runtime e exporta `onRequestError` |
+| `web/next.config.ts` | `withSentryConfig` (upload de source maps desligado, não precisa de token) |
+| `web/src/app/requisicao/[id]/error.tsx` | error boundary da tela de detalhe da requisição |
+| `web/src/app/diagnostico/error.tsx` | error boundary do painel de testes |
+| `web/src/app/global-error.tsx` | falhas no layout raiz (tem `<html>` e `<body>` próprios) |
+
+Todos os eventos saem com as tags `aplicacao=procurement-web`, `camada` (navegador / servidor / edge),
+`boundary` (qual error boundary capturou) e, quando existe, o `digest` do erro de servidor em *extra*.
+
+### Error boundaries
+
+- **`requisicao/[id]/error.tsx`** — se a API cair enquanto a requisição é carregada, a tela mostra que as
+  cotações e o histórico de aprovação não puderam ser carregados e que nenhuma ação do fluxo foi executada.
+  O botão **Tentar carregar de novo** chama `reset()`. Para ver: com o front rodando, pare o backend e abra
+  `http://localhost:3000/requisicao/1`. Erros de regra (404, 403) continuam aparecendo dentro da própria tela.
+- **`diagnostico/error.tsx`** — trata os cenários do painel. O botão faz `router.refresh()` + `reset()` dentro de
+  uma transição, para que um Server Component que falhou seja buscado de novo no servidor.
+- **`global-error.tsx`** — substitui o layout inteiro quando o próprio `app/layout.tsx` quebra; envia o evento com
+  nível `fatal`.
+
+### Painel de testes — http://localhost:3000/diagnostico
+
+| # | Cenário | Onde quebra | Quem trata |
+| - | ------- | ----------- | ---------- |
+| 1 | **Registrar cotação (forçar erro)** — `throw new Error("Falha ao processar formulário no client")` | renderização de Client Component | `diagnostico/error.tsx` → `reset()` volta o formulário |
+| 2 | **Abrir fornecedores homologados** — consulta ao banco com timeout | Server Component assíncrono (`/diagnostico/servidor`), antes de renderizar | `diagnostico/error.tsx` + `onRequestError` no servidor |
+| 3 | **Emitir Ordem de Compra (forçar erro)** — conexão com o banco recusada | Server Action (`diagnostico/acoes.ts`) | `diagnostico/error.tsx` + `onRequestError` no servidor |
+| 4 | **Derrubar o layout raiz** | componente dentro do `app/layout.tsx` | `global-error.tsx` |
+
+Observações:
+
+- Em `npm run dev` o Next abre o overlay de erro por cima da página. Feche com **Esc** para ver o `error.tsx`.
+  O `global-error.tsx` só aparece por inteiro em produção (`npm run build && npm start`).
+- Em produção o Next esconde a mensagem dos erros de servidor no navegador e mostra só o `digest`. A mensagem
+  completa e o stack trace ficam no evento do GlitchTip.
+- Os erros de servidor (cenários 2 e 3) geram dois eventos: um do servidor (`camada=servidor`, com o stack trace
+  do Node) e um do navegador (`camada=navegador`, enviado pelo `error.tsx`).
+
+### Evidências
+
+Os prints ficam em [`docs/evidencias/`](docs/evidencias/).
+
+---
+
 ## Regras de negócio
 
 ### Alçadas de aprovação (tabela `alcadas`)
@@ -276,7 +410,14 @@ server/
         └── presentation/requisicao.controller.ts            # rotas REST
 web/src/
 ├── app/                # páginas: lista, nova, detalhe, editar + seletor de usuário
-└── lib/                # tipos e chamadas à API
+│   ├── diagnostico/    # painel de testes de falha + error.tsx
+│   ├── global-error.tsx
+│   └── requisicao/[id]/error.tsx
+├── lib/                # tipos e chamadas à API
+├── instrumentation.ts
+└── instrumentation-client.ts
+infra/
+└── docker-compose.yml  # GlitchTip (postgres, redis, web, worker)
 ```
 
 ## SOLID aplicado
