@@ -429,6 +429,4 @@ infra/
 
 ## Documentos
 
-- [`AI-LOG.md`](AI-LOG.md) — registro de prompts, respostas e refatorações
-- [`docs/ai-decisions.md`](docs/ai-decisions.md) — decisões de modelagem consultadas na IA e a crítica
 - [`docs/defesa-oral.md`](docs/defesa-oral.md) — roteiro para a arguição (fluxo, queries e modificações ao vivo)
