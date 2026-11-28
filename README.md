@@ -184,7 +184,8 @@ Observações:
 
 ### Evidências
 
-Os prints ficam em [`docs/evidencias/`](docs/evidencias/).
+Os prints ficam em [`docs/evidencias/`](docs/evidencias/). Eles ainda não foram gerados: o computador do
+laboratório não permite instalar o Docker. O motivo e a lista dos prints previstos estão no README dessa pasta.
 
 ---
 
