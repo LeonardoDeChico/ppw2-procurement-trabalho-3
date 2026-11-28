@@ -1,0 +1,14 @@
+{
+  "name": "procurement",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  "forwardPorts": [3000, 8000, 8001],
+  "portsAttributes": {
+    "3000": { "label": "frontend" },
+    "8000": { "label": "api" },
+    "8001": { "label": "glitchtip" }
+  },
+  "postCreateCommand": "cd server && npm install && cd ../web && npm install"
+}
