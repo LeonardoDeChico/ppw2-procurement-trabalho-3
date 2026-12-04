@@ -1,23 +1,38 @@
 "use client";
 
 import { use, useEffect, useState } from "react";
-import { Acao, LIMITE_COTACOES, Requisicao, codigo, formatarData, formatarValor } from "@/lib/api";
-import { buscarRequisicao, executarAcao, registrarCotacao, removerCotacao } from "@/lib/requisicoes";
+import { formatarData, formatarValor } from "@/lib/api";
+import {
+  aprovarRequisicao,
+  cancelarRequisicao,
+  emitirOrdemCompra,
+  enviarParaAprovacao,
+  registrarCotacao,
+  rejeitarRequisicao,
+  removerCotacao,
+  solicitarAjuste,
+} from "@/lib/commands";
+import { Acao, RequisicaoDetalheDto, buscarRequisicaoPorId } from "@/lib/queries";
 
-/** Texto e cor dos botoes de cada acao de fluxo. */
-const BOTOES: Partial<Record<Acao, { texto: string; classe: string }>> = {
-  enviarParaAprovacao: { texto: "📤 Enviar para aprovação", classe: "botao" },
-  aprovar: { texto: "✔ Aprovar", classe: "botao botao-verde" },
-  solicitarAjuste: { texto: "↩ Solicitar ajuste", classe: "botao botao-amarelo" },
-  rejeitar: { texto: "✘ Rejeitar", classe: "botao botao-vermelho" },
-  emitirOrdemCompra: { texto: "📄 Emitir Ordem de Compra", classe: "botao" },
-  cancelar: { texto: "Cancelar requisição", classe: "botao botao-cinza" },
+/** Codigo provisorio so para a mensagem de erro, antes da query responder. */
+const codigoProvisorio = (id: number) => `REQ-${String(id).padStart(4, "0")}`;
+
+/** Cada botao de fluxo: texto, cor e o COMMAND que ele dispara. */
+const BOTOES: Partial<
+  Record<Acao, { texto: string; classe: string; command: (id: number, justificativa?: string) => Promise<unknown> }>
+> = {
+  enviarParaAprovacao: { texto: "📤 Enviar para aprovação", classe: "botao", command: enviarParaAprovacao },
+  aprovar: { texto: "✔ Aprovar", classe: "botao botao-verde", command: aprovarRequisicao },
+  solicitarAjuste: { texto: "↩ Solicitar ajuste", classe: "botao botao-amarelo", command: solicitarAjuste },
+  rejeitar: { texto: "✘ Rejeitar", classe: "botao botao-vermelho", command: rejeitarRequisicao },
+  emitirOrdemCompra: { texto: "📄 Emitir Ordem de Compra", classe: "botao", command: emitirOrdemCompra },
+  cancelar: { texto: "Cancelar requisição", classe: "botao botao-cinza", command: cancelarRequisicao },
 };
 
 export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id: string }> }) {
   const id = Number(use(params).id);
 
-  const [requisicao, setRequisicao] = useState<Requisicao | null>(null);
+  const [requisicao, setRequisicao] = useState<RequisicaoDetalheDto | null>(null);
   const [erro, setErro] = useState("");
   const [mensagem, setMensagem] = useState("");
   const [justificativa, setJustificativa] = useState("");
@@ -25,13 +40,13 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
   const [falhaCarregamento, setFalhaCarregamento] = useState<Error | null>(null);
 
   useEffect(() => {
-    buscarRequisicao(id)
+    buscarRequisicaoPorId(id)
       .then(setRequisicao)
       .catch((e) => {
         // TypeError = fetch nem chegou na API (fora do ar / rede). Ai vai para o error.tsx.
         // Erros de regra (404, 403...) continuam aparecendo na propria tela.
         if (e instanceof TypeError) {
-          setFalhaCarregamento(new Error(`API de compras indisponível ao carregar ${codigo(id)}`, { cause: e }));
+          setFalhaCarregamento(new Error(`API de compras indisponível ao carregar ${codigoProvisorio(id)}`, { cause: e }));
         } else {
           setErro(e.message);
         }
@@ -40,12 +55,16 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
 
   if (falhaCarregamento) throw falhaCarregamento;
 
-  /** Executa uma chamada, atualiza a tela e mostra sucesso ou o erro vindo da API. */
-  async function rodar(chamada: () => Promise<Requisicao>, sucesso: string) {
+  /**
+   * CQRS na tela: executa o COMMAND (que nao devolve a requisicao) e depois
+   * faz a QUERY de novo para mostrar o estado atualizado.
+   */
+  async function rodar(command: () => Promise<unknown>, sucesso: string) {
     setErro("");
     setMensagem("");
     try {
-      setRequisicao(await chamada());
+      await command();
+      setRequisicao(await buscarRequisicaoPorId(id));
       setMensagem(sucesso);
       return true;
     } catch (e: unknown) {
@@ -57,7 +76,7 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
   }
 
   async function aoExecutar(acao: Acao) {
-    const ok = await rodar(() => executarAcao(id, acao, justificativa || undefined), "Ação executada com sucesso.");
+    const ok = await rodar(() => BOTOES[acao]!.command(id, justificativa || undefined), "Ação executada com sucesso.");
     if (ok) setJustificativa("");
   }
 
@@ -86,7 +105,7 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
     <>
       <div className="cabecalho-pagina">
         <h1>
-          {codigo(requisicao.id)} — {requisicao.titulo}
+          {requisicao.codigo} — {requisicao.titulo}
         </h1>
         <div className="acoes" style={{ marginTop: 0 }}>
           {pode("editar") && (
@@ -113,7 +132,7 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
           <strong>Item:</strong> {requisicao.item} · <strong>Quantidade:</strong> {requisicao.quantidade}
         </p>
         <p>
-          <strong>Solicitante:</strong> {requisicao.solicitante.nome} · <strong>Centro de Custo:</strong>{" "}
+          <strong>Solicitante:</strong> {requisicao.solicitante} · <strong>Centro de Custo:</strong>{" "}
           {requisicao.centroCusto}
         </p>
         <p>
@@ -122,7 +141,9 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
       </section>
 
       <section className="secao">
-        <h2>Cotações ({requisicao.cotacoes.length}/{LIMITE_COTACOES})</h2>
+        <h2>
+          Cotações ({requisicao.totalCotacoes}/{requisicao.cotacoesExigidas})
+        </h2>
 
         {requisicao.cotacoes.length > 0 && (
           <table>
@@ -137,7 +158,7 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
             </thead>
             <tbody>
               {requisicao.cotacoes.map((c) => (
-                <tr key={c.id} className={c.id === requisicao.melhorCotacao?.id ? "linha-destaque" : ""}>
+                <tr key={c.id} className={c.melhorOferta ? "linha-destaque" : ""}>
                   <td>{c.fornecedor}</td>
                   <td>{formatarValor(c.valorUnitario)}</td>
                   <td>{c.prazoDias} dias</td>
@@ -225,12 +246,12 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
           </p>
         )}
         <p>
-          Aprovações nesta rodada: <strong>{requisicao.aprovacoes.length}</strong>
+          Aprovações nesta rodada: <strong>{requisicao.totalAprovacoes}</strong>
           {requisicao.alcada ? ` de ${requisicao.alcada.aprovacoesNecessarias}` : ""}
         </p>
         {requisicao.aprovacoes.map((a) => (
           <p key={a.id} className="info">
-            ✔ {a.aprovador.nome} ({a.aprovador.papel}) em {formatarData(a.aprovadaEm)}
+            ✔ {a.aprovadorNome} ({a.aprovadorPapel}) em {formatarData(a.aprovadaEm)}
             {a.justificativa ? ` — ${a.justificativa}` : ""}
           </p>
         ))}
@@ -242,7 +263,7 @@ export default function DetalheRequisicaoPage({ params }: { params: Promise<{ id
           <div className="destaque">
             <p>
               <strong>Nº {requisicao.ordemCompra.numero}</strong> · Fornecedor:{" "}
-              <strong>{requisicao.cotacoes.find((c) => c.id === requisicao.ordemCompra?.cotacaoId)?.fornecedor}</strong>
+              <strong>{requisicao.ordemCompra.fornecedor}</strong>
             </p>
             <p>
               Valor total: <strong>{formatarValor(requisicao.ordemCompra.valorTotal)}</strong> · Emitida em{" "}

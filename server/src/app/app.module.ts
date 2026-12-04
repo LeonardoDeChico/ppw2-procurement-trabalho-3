@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { ProcurementModule } from '../module/procurement/procurement.module';
+import { ProcurementModule } from '../modules/procurement/procurement.module';
 
 const modules = [ProcurementModule];
 

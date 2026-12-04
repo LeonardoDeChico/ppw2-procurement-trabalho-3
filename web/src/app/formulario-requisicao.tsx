@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { DadosRequisicao } from "@/lib/api";
+import { DadosRequisicao } from "@/lib/commands";
 
 type Props = {
   inicial?: DadosRequisicao;

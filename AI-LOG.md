@@ -27,9 +27,10 @@ Análise detalhada de cada decisão, com o código bruto da IA e o código final
 | 7 | Filtro de erros HTTP | procura `UNIQUE` na mensagem já traduzida | **500 em vez de 409** (achado no teste) | compara a mensagem original | `feat(shared)` |
 | 8 | Tela de detalhe | mensagem de erro no topo | erro fora da tela ao clicar em botões no fim | rolar para o topo após cada ação | `feat(web)` |
 | 9 | Reaproveitar `node_modules` do trabalho 1 | copiar a pasta | build quebrado | `npm ci` limpo | — |
+| 10 | Refatorar o módulo para CQRS (enunciado da branch `refactor/cqrs`) | commands/queries com `@nestjs/cqrs`, DTOs de leitura, front com `queries.ts` e `commands.ts` | commands devolviam a requisição inteira; a query de detalhe precisava da máquina de estados para os botões | commands retornam só `id` (201) ou nada (204) e a tela faz a query depois; a query usa só `acoesDisponiveis()`, que não grava nem lança erro | `refactor` |
 
 ## Verificação
 
-- `npm run test:api`: 34 verificações (400, 401, 403, 404, 409, 422, alçada de 2 gestores, teto, ajuste, cancelamento, OC).
+- `npm run test:api`: 37 verificações (400, 401, 403, 404, 409, 422, alçada de 2 gestores, teto, ajuste, cancelamento, OC e o contrato CQRS: command devolve só id/204, estado conferido por query).
 - Direto no banco: `UPDATE`/`DELETE` em `historico_status` bloqueados por trigger; FK e CHECK recusam dados inválidos.
 - Fluxo completo no navegador trocando de usuário pelo seletor do topo.
