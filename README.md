@@ -130,7 +130,7 @@ server/src/modules/procurement/
 Exemplo: o gestor clica em **✔ Aprovar** e a tela se atualiza.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph WEB["Next.js"]
         UI["Tela de detalhe<br/>requisicao/[id]/page.tsx"]
         LC["lib/commands.ts<br/>aprovarRequisicao()"]
