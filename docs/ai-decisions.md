@@ -144,7 +144,7 @@ UPDATE aprovacoes SET ativa = 0 WHERE requisicao_id = ? AND ativa = 1;
 ```
 - Nada é apagado; a rodada antiga fica marcada como inativa.
 - O índice precisou ser **parcial**: com `UNIQUE` comum, o mesmo gestor não conseguiria aprovar na rodada nova.
-- Tudo roda em `FluxoAprovacaoService.executar()`, na mesma transação do `UPDATE` de status e do `INSERT` no histórico.
+- Tudo roda em `ExecutorTransicao.executarTransicao()` (antes da refatoração CQRS era `FluxoAprovacaoService.executar()`), na mesma transação do `UPDATE` de status e do `INSERT` no histórico.
 - Triggers impedem `UPDATE`/`DELETE` em `historico_status`.
 
 **Verificação.** Após ajuste: 0 aprovações ativas, linhas antigas com `ativa = 0`; mesmo gestor aprova de novo na nova rodada.

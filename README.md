@@ -7,7 +7,7 @@ status da requisição agora só muda por uma **máquina de estados**, com **RBA
 transição**, **alçadas de aprovação configuráveis** e **trilha de auditoria** gravada na mesma
 transação ACID.
 
-- **Backend:** NestJS (camadas domain / application / infrastructure / presentation)
+- **Backend:** NestJS com **CQRS** (`commands/`, `queries/`, `dtos/`, `controllers/` + `domain/` e `infrastructure/`) — ver [CQRS: como o módulo foi dividido](#cqrs-como-o-módulo-foi-dividido)
 - **Frontend:** Next.js (React)
 - **Banco:** SQLite pelo módulo nativo `node:sqlite` do Node (nenhuma instalação extra)
 
@@ -31,7 +31,7 @@ Na primeira subida é criado `server/data/procurement.db` a partir de `server/da
 Para apagar o banco e começar do zero: `npm run db:reset` (e suba o servidor de novo).
 
 Teste de ponta a ponta da API (com o backend rodando, em outro terminal): `npm run test:api`
-— 34 verificações de RBAC, guardas, alçadas, ajuste, cancelamento e códigos HTTP (cria dados de teste no banco).
+— 37 verificações de RBAC, guardas, alçadas, ajuste, cancelamento, códigos HTTP e do contrato CQRS (cria dados de teste no banco).
 
 ### 2. Frontend (porta 3000)
 
@@ -51,6 +51,135 @@ para fazer cada papel do fluxo.
 | 3 | Carla Mendes | GESTOR |
 | 4 | Diego Rocha | GESTOR |
 | 5 | Elisa Prado | DIRETOR |
+
+---
+
+## CQRS: como o módulo foi dividido
+
+Branch `refactor/cqrs`. O módulo `procurement` foi separado por **intenção de uso**:
+
+- **Command** = muda dados. Tem nome de ação de negócio, valida as regras e grava.
+- **Query** = só lê. Não grava, não abre transação e devolve um DTO pronto para a tela.
+
+**Antes:** `RequisicaoService` (cadastro + consultas) e `FluxoAprovacaoService` (transições) misturavam
+leitura e escrita, e toda ação devolvia a requisição inteira.
+**Agora:** esses dois services foram apagados. Cada intenção virou um par *command + handler* e cada tela
+ganhou uma *query + handler* própria. O despacho usa o `CommandBus` e o `QueryBus` do `@nestjs/cqrs`.
+
+```
+server/src/modules/procurement/
+├── commands/                                   # ESCRITA: 1 contrato + 1 handler por intenção
+│   ├── abrir-requisicao.command.ts / .handler.ts           -> id da requisição
+│   ├── alterar-dados-requisicao.command.ts / .handler.ts   -> void
+│   ├── registrar-cotacao.command.ts / .handler.ts          -> id da cotação
+│   ├── remover-cotacao.command.ts / .handler.ts            -> void
+│   ├── enviar-para-aprovacao.command.ts / .handler.ts      -> void
+│   ├── aprovar-requisicao.command.ts / .handler.ts         -> void
+│   ├── rejeitar-requisicao.command.ts / .handler.ts        -> void
+│   ├── solicitar-ajuste.command.ts / .handler.ts           -> void
+│   ├── cancelar-requisicao.command.ts / .handler.ts        -> void
+│   ├── emitir-ordem-compra.command.ts / .handler.ts        -> id da ordem de compra
+│   ├── executor-transicao.ts       # passos comuns: autorizar na máquina, UPDATE do status, INSERT no histórico
+│   └── index.ts                    # COMMAND_HANDLERS
+├── queries/                                    # LEITURA: só SELECT
+│   ├── listar-requisicoes-resumo.query.ts / .handler.ts       -> RequisicaoResumoDto[]
+│   ├── buscar-requisicao-por-id.query.ts / .handler.ts        -> RequisicaoDetalheDto
+│   ├── buscar-requisicao-para-edicao.query.ts / .handler.ts   -> RequisicaoEdicaoDto
+│   ├── listar-usuarios.query.ts / .handler.ts                 -> UsuarioOpcaoDto[]
+│   ├── listar-alcadas.query.ts / .handler.ts                  -> AlcadaDto[]
+│   └── index.ts                    # QUERY_HANDLERS
+├── dtos/                                       # modelos de leitura (projeções), um por tela
+│   ├── requisicao-read.dto.ts      # resumo (lista), detalhe e formulário de edição
+│   ├── usuario-read.dto.ts
+│   └── alcada-read.dto.ts
+├── controllers/
+│   ├── requisicao-commands.controller.ts       # só POST / PUT / DELETE -> CommandBus
+│   ├── requisicao-queries.controller.ts        # só GET -> QueryBus
+│   └── usuario-atual.ts                        # lê o cabeçalho x-usuario-id
+├── domain/                                     # entidade, máquina de estados e guardas (regras iguais)
+│   └── ports/requisicao-escrita.repository.ts  # porta usada SÓ pelos commands
+├── infrastructure/requisicao-escrita.sqlite.repository.ts
+└── procurement.module.ts                       # CqrsModule + handlers
+```
+
+### Regras do enunciado e onde estão
+
+| Regra | Como ficou |
+| ----- | ---------- |
+| Command com nome de intenção | `AprovarRequisicaoCommand`, `EmitirOrdemCompraCommand`, `SolicitarAjusteCommand`... Nenhum `UpdateRequisicaoCommand`. |
+| Command valida invariantes e grava | o handler chama `ExecutorTransicao.autorizar()` → `MaquinaEstados` (status, papel, justificativa, guardas) e depois o repositório de escrita, tudo numa transação. |
+| Command devolve só `void` ou `id` | `201 { "id": n }` ao abrir requisição, registrar cotação e emitir OC; `204` (sem corpo) nas demais. |
+| Query sem efeito colateral | só `SELECT`: não abre transação, não grava histórico, não dispara evento e não lança erro de regra (só `404`). |
+| Read models para a tela | campos achatados (`solicitante` é o nome), joins resolvidos (`ordemCompra.fornecedor`), contadores (`totalCotacoes`, `totalAprovacoes`), `codigo` (`REQ-0001`) montado no SQL e `melhorOferta` em cada cotação. |
+| Fim dos "God Services" | `requisicao.service.ts`, `fluxo-aprovacao.service.ts` e o controller único foram apagados. O repositório virou `RequisicaoEscritaRepository`, sem nenhuma listagem. |
+| Front com contratos separados | `web/src/lib/queries.ts` (só GET + tipos de leitura) e `web/src/lib/commands.ts` (só escrita + tipos de entrada). `lib/requisicoes.ts` foi apagado. Depois de um command a tela chama a query de novo. |
+
+### Decisões
+
+- **A query lê o banco direto (classe `Banco`), sem repositório.** O lado de leitura não tem regra de domínio,
+  então cada handler escreve o SQL que a sua tela precisa. A porta de repositório ficou só no lado de escrita,
+  que é onde o domínio importa.
+- **Os botões (`acoesDisponiveis`) continuam no detalhe.** A query chama `MaquinaEstados.acoesDisponiveis()`,
+  uma função pura que só *consulta* a matriz de transições: não lança erro e não grava nada. Quem valida
+  de verdade é o command; se o botão estiver desatualizado, o command recusa com 403/409/422.
+- **O banco é um só.** É CQRS lógico: os dois lados usam o mesmo SQLite. Não precisamos de banco de leitura
+  separado nem de eventos, porque a tela lê logo depois de gravar e o volume é pequeno.
+
+### Diagrama de fluxo: caminho de um Command e de uma Query
+
+Exemplo: o gestor clica em **✔ Aprovar** e a tela se atualiza.
+
+```mermaid
+flowchart LR
+    subgraph WEB["Next.js"]
+        UI["Tela de detalhe<br/>requisicao/[id]/page.tsx"]
+        LC["lib/commands.ts<br/>aprovarRequisicao()"]
+        LQ["lib/queries.ts<br/>buscarRequisicaoPorId()"]
+    end
+
+    subgraph ESCRITA["Lado de escrita - Command"]
+        CC["RequisicaoCommandsController<br/>POST /requisicoes/:id/aprovar"]
+        CB(["CommandBus"])
+        CH["AprovarRequisicaoHandler"]
+        EX["ExecutorTransicao<br/>+ MaquinaEstados<br/>(status, papel, guardas)"]
+        RW["RequisicaoEscritaRepository"]
+    end
+
+    subgraph LEITURA["Lado de leitura - Query"]
+        QC["RequisicaoQueriesController<br/>GET /requisicoes/:id"]
+        QB(["QueryBus"])
+        QH["BuscarRequisicaoPorIdHandler<br/>só SELECT"]
+        DTO["RequisicaoDetalheDto"]
+    end
+
+    DB[("SQLite<br/>procurement.db")]
+
+    UI -- "1 clique" --> LC
+    LC -- "POST" --> CC --> CB --> CH --> EX --> RW
+    RW -- "BEGIN / INSERT aprovacao / UPDATE status / INSERT historico / COMMIT" --> DB
+    CH -. "204 sem corpo" .-> LC
+    LC -- "2 depois do command" --> LQ
+    LQ -- "GET" --> QC --> QB --> QH
+    QH -- "SELECT com JOINs" --> DB
+    QH --> DTO
+    DTO -. "200 JSON pronto para a tela" .-> UI
+```
+
+**Command (escrita)**
+
+1. A tela chama `aprovarRequisicao(id, justificativa)` em `lib/commands.ts` → `POST /procurement/requisicoes/:id/aprovar`.
+2. `RequisicaoCommandsController` lê o usuário do cabeçalho e cria `new AprovarRequisicaoCommand(id, usuarioId, justificativa)`.
+3. O `CommandBus` entrega o command ao `AprovarRequisicaoHandler`.
+4. O handler chama `ExecutorTransicao.executarTransicao()`: `BEGIN IMMEDIATE` → carrega o agregado → a máquina de estados valida → `INSERT` da aprovação → `UPDATE` do status (lock otimista) → `INSERT` no histórico → `COMMIT`.
+5. A resposta é `204` (sem corpo). Se uma regra falhar, é `ROLLBACK` e o filtro de erros devolve 400/401/403/404/409/422.
+
+**Query (leitura)**
+
+1. Logo depois, a tela chama `buscarRequisicaoPorId(id)` em `lib/queries.ts` → `GET /procurement/requisicoes/:id`.
+2. `RequisicaoQueriesController` cria `new BuscarRequisicaoPorIdQuery(id, usuarioId)`.
+3. O `QueryBus` entrega a query ao `BuscarRequisicaoPorIdHandler`.
+4. O handler faz só `SELECT`s com os JOINs já resolvidos e monta o `RequisicaoDetalheDto`.
+5. A resposta é `200` com o JSON no formato da tela.
 
 ---
 
@@ -208,7 +337,7 @@ ou o `INSERT` no fim do `schema.sql` + `npm run db:reset`.
 
 ### Matriz de transições (RBAC + guardas)
 
-Arquivo: [`server/src/module/procurement/domain/maquina-estados/transicoes.ts`](server/src/module/procurement/domain/maquina-estados/transicoes.ts)
+Arquivo: [`server/src/modules/procurement/domain/maquina-estados/transicoes.ts`](server/src/modules/procurement/domain/maquina-estados/transicoes.ts)
 
 | Ação | De | Para | Papéis | Guardas / regras |
 | ---- | -- | ---- | ------ | ---------------- |
@@ -247,6 +376,9 @@ stateDiagram-v2
 
 | Código | Quando |
 | ------ | ------ |
+| 200 | query (GET) respondida |
+| 201 | command que cria algo: corpo é só `{ "id": n }` |
+| 204 | command concluído, sem corpo |
 | 400 | dado inválido (campo vazio, número ≤ 0, justificativa faltando) |
 | 401 | cabeçalho `x-usuario-id` ausente ou usuário inexistente |
 | 403 | papel sem permissão (RBAC) / teto do solicitante / não é o dono |
@@ -343,7 +475,7 @@ erDiagram
 
 ## Transação ACID de uma transição
 
-Toda ação de fluxo roda em `FluxoAprovacaoService.executar()` dentro de `Banco.transacao()`:
+Toda ação de fluxo é um command cujo handler chama `ExecutorTransicao.executarTransicao()`, que roda dentro de `Banco.transacao()`:
 
 ```
 BEGIN IMMEDIATE                       -- lock de escrita
@@ -364,22 +496,30 @@ COMMIT                                -- ou ROLLBACK se qualquer passo falhar
 
 Todas as rotas que alteram dados exigem o cabeçalho `x-usuario-id`.
 
-| Método | Rota | Ação |
-| ------ | ---- | ---- |
-| GET | `/procurement/usuarios` | lista usuários |
-| GET | `/procurement/alcadas` | lista alçadas |
-| GET | `/procurement/requisicoes` | lista requisições (1 query, sem N+1) |
-| GET | `/procurement/requisicoes/:id` | detalhe + `acoesDisponiveis` + histórico |
-| POST | `/procurement/requisicoes` | abre requisição |
-| PUT | `/procurement/requisicoes/:id` | altera dados (ABERTA/EM_AJUSTE, só o dono) |
-| POST | `/procurement/requisicoes/:id/cotacoes` | registra cotação |
-| DELETE | `/procurement/requisicoes/:id/cotacoes/:cotacaoId` | remove cotação |
-| POST | `/procurement/requisicoes/:id/enviar` | envia para aprovação |
-| POST | `/procurement/requisicoes/:id/aprovar` | aprova (`{ justificativa? }`) |
-| POST | `/procurement/requisicoes/:id/rejeitar` | rejeita (`{ justificativa }`) |
-| POST | `/procurement/requisicoes/:id/solicitar-ajuste` | devolve para ajuste (`{ justificativa }`) |
-| POST | `/procurement/requisicoes/:id/cancelar` | cancela (`{ justificativa }`) |
-| POST | `/procurement/requisicoes/:id/ordem-compra` | emite a ordem de compra |
+**Queries** (`RequisicaoQueriesController`):
+
+| Método | Rota | Query | Resposta |
+| ------ | ---- | ----- | -------- |
+| GET | `/procurement/usuarios` | `ListarUsuariosQuery` | `UsuarioOpcaoDto[]` |
+| GET | `/procurement/alcadas` | `ListarAlcadasQuery` | `AlcadaDto[]` |
+| GET | `/procurement/requisicoes` | `ListarRequisicoesResumoQuery` | `RequisicaoResumoDto[]` (1 query, sem N+1) |
+| GET | `/procurement/requisicoes/:id` | `BuscarRequisicaoPorIdQuery` | `RequisicaoDetalheDto` (+ `acoesDisponiveis` e histórico) |
+| GET | `/procurement/requisicoes/:id/formulario` | `BuscarRequisicaoParaEdicaoQuery` | `RequisicaoEdicaoDto` |
+
+**Commands** (`RequisicaoCommandsController`):
+
+| Método | Rota | Command | Resposta |
+| ------ | ---- | ------- | -------- |
+| POST | `/procurement/requisicoes` | `AbrirRequisicaoCommand` | 201 `{ id }` |
+| PUT | `/procurement/requisicoes/:id` | `AlterarDadosRequisicaoCommand` (ABERTA/EM_AJUSTE, só o dono) | 204 |
+| POST | `/procurement/requisicoes/:id/cotacoes` | `RegistrarCotacaoCommand` | 201 `{ id }` da cotação |
+| DELETE | `/procurement/requisicoes/:id/cotacoes/:cotacaoId` | `RemoverCotacaoCommand` | 204 |
+| POST | `/procurement/requisicoes/:id/enviar` | `EnviarParaAprovacaoCommand` | 204 |
+| POST | `/procurement/requisicoes/:id/aprovar` | `AprovarRequisicaoCommand` (`{ justificativa? }`) | 204 |
+| POST | `/procurement/requisicoes/:id/rejeitar` | `RejeitarRequisicaoCommand` (`{ justificativa }`) | 204 |
+| POST | `/procurement/requisicoes/:id/solicitar-ajuste` | `SolicitarAjusteCommand` (`{ justificativa }`) | 204 |
+| POST | `/procurement/requisicoes/:id/cancelar` | `CancelarRequisicaoCommand` (`{ justificativa }`) | 204 |
+| POST | `/procurement/requisicoes/:id/ordem-compra` | `EmitirOrdemCompraCommand` | 201 `{ id }` da OC |
 
 Não existe rota para "mudar o status" diretamente: o status só muda pelas ações acima.
 
@@ -397,24 +537,28 @@ server/
     │   ├── domain/value.objects/       # Dinheiro, Quantidade, Prioridade, Texto
     │   ├── infrastructure/database/banco.ts   # conexão SQLite, log [SQL], transação
     │   └── presentation/erro-http.filter.ts   # traduz erro -> HTTP
-    └── module/procurement/
+    └── modules/procurement/
+        ├── commands/                           # escrita: 10 commands + handlers + executor-transicao.ts
+        ├── queries/                            # leitura: 5 queries + handlers (só SELECT)
+        ├── dtos/                               # modelos de leitura (um por tela)
+        ├── controllers/                        # commands.controller (POST/PUT/DELETE) e queries.controller (GET)
         ├── domain/
         │   ├── entity/requisicao.ts            # tipos, valor total, validações
         │   ├── maquina-estados/transicoes.ts   # MATRIZ estado x ação x papel x guardas
         │   ├── maquina-estados/guardas.ts      # uma classe por regra
         │   ├── maquina-estados/maquina-estados.ts
-        │   └── ports/requisicao.repository.ts  # interface do repositório
-        ├── application/
-        │   ├── requisicao.service.ts           # cadastro e consultas
-        │   └── fluxo-aprovacao.service.ts      # transições de status + auditoria
-        ├── infrastructure/requisicao.sqlite.repository.ts   # SQL
-        └── presentation/requisicao.controller.ts            # rotas REST
+        │   └── ports/requisicao-escrita.repository.ts   # interface do repositório de escrita
+        ├── infrastructure/requisicao-escrita.sqlite.repository.ts   # SQL de escrita
+        └── procurement.module.ts               # CqrsModule + handlers
 web/src/
 ├── app/                # páginas: lista, nova, detalhe, editar + seletor de usuário
 │   ├── diagnostico/    # painel de testes de falha + error.tsx
 │   ├── global-error.tsx
 │   └── requisicao/[id]/error.tsx
-├── lib/                # tipos e chamadas à API
+├── lib/
+│   ├── api.ts          # fetch com x-usuario-id e formatação
+│   ├── queries.ts      # só leitura (GET) + tipos dos DTOs de leitura
+│   └── commands.ts     # só escrita (POST/PUT/DELETE) + tipos de entrada
 ├── instrumentation.ts
 └── instrumentation-client.ts
 infra/
@@ -423,10 +567,10 @@ infra/
 
 ## SOLID aplicado
 
-- **SRP:** a máquina só decide (não grava); o repositório só faz SQL; o service orquestra; cada guarda verifica uma regra.
+- **SRP:** cada handler cuida de uma intenção (um command) ou de uma tela (uma query); a máquina só decide (não grava); o repositório só faz SQL; cada guarda verifica uma regra.
 - **OCP:** nova regra = nova classe `Guarda` adicionada na lista da transição; novo passo do fluxo = nova linha em `TRANSICOES`. A classe `MaquinaEstados` não muda.
 - **LSP:** a máquina chama `guarda.verificar(ctx)` em qualquer guarda sem saber qual é; todas são substituíveis pela interface `Guarda`.
-- **DIP:** services dependem da interface `RequisicaoRepository`, não do SQLite.
+- **DIP:** os command handlers dependem da interface `RequisicaoEscritaRepository`, não do SQLite.
 
 ## Documentos
 

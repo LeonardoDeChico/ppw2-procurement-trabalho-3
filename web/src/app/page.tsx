@@ -1,17 +1,17 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Alcada, LIMITE_COTACOES, RequisicaoResumo, codigo, formatarData, formatarValor } from "@/lib/api";
-import { listarAlcadas, listarRequisicoes } from "@/lib/requisicoes";
+import { formatarData, formatarValor } from "@/lib/api";
+import { AlcadaDto, RequisicaoResumoDto, listarAlcadas, listarRequisicoesResumo } from "@/lib/queries";
 
 export default function PaginaInicial() {
-  const [requisicoes, setRequisicoes] = useState<RequisicaoResumo[]>([]);
-  const [alcadas, setAlcadas] = useState<Alcada[]>([]);
+  const [requisicoes, setRequisicoes] = useState<RequisicaoResumoDto[]>([]);
+  const [alcadas, setAlcadas] = useState<AlcadaDto[]>([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
 
   useEffect(() => {
-    Promise.all([listarRequisicoes(), listarAlcadas()])
+    Promise.all([listarRequisicoesResumo(), listarAlcadas()])
       .then(([lista, faixas]) => {
         setRequisicoes(lista);
         setAlcadas(faixas);
@@ -52,13 +52,13 @@ export default function PaginaInicial() {
           <div className="card-linha">
             <div>
               <h3>
-                {codigo(r.id)} — {r.titulo}
+                {r.codigo} — {r.titulo}
               </h3>
               <p>
                 Item: {r.item} · Qtd: {r.quantidade} · Solicitante: {r.solicitante}
               </p>
               <p>
-                Cotações: {r.totalCotacoes}/{LIMITE_COTACOES} · Valor estimado:{" "}
+                Cotações: {r.totalCotacoes}/{r.cotacoesExigidas} · Valor estimado:{" "}
                 {r.valorEstimado ? formatarValor(r.valorEstimado) : "-"} · Criada em {formatarData(r.criadaEm)}
               </p>
             </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { criarRequisicao } from "@/lib/requisicoes";
+import { abrirRequisicao } from "@/lib/commands";
 import FormularioRequisicao from "../formulario-requisicao";
 
 export default function NovaRequisicaoPage() {
@@ -18,8 +18,9 @@ export default function NovaRequisicaoPage() {
       <FormularioRequisicao
         textoBotao="Abrir Requisição"
         aoSalvar={async (dados) => {
-          const criada = await criarRequisicao(dados);
-          window.location.href = `/requisicao/${criada.id}`;
+          // o command devolve so o id; a tela de detalhe faz a query
+          const { id } = await abrirRequisicao(dados);
+          window.location.href = `/requisicao/${id}`;
         }}
       />
     </>

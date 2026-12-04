@@ -1,49 +1,24 @@
 import { Injectable } from '@nestjs/common';
 import { Banco } from '../../../shared/infrastructure/database/banco';
 import { ErroConflito } from '../../../shared/domain/erros';
-import {
-  Alcada,
-  DadosCotacao,
-  DadosRequisicao,
-  Papel,
-  Requisicao,
-  Status,
-  Usuario,
-} from '../domain/entity/requisicao';
-import {
-  RegistroHistorico,
-  RequisicaoRepository,
-  RequisicaoResumo,
-} from '../domain/ports/requisicao.repository';
-import { Acao } from '../domain/maquina-estados/transicoes';
+import { Alcada, DadosCotacao, DadosRequisicao, Requisicao, Status, Usuario } from '../domain/entity/requisicao';
+import { NovoHistorico, RequisicaoEscritaRepository } from '../domain/ports/requisicao-escrita.repository';
 
-/** Implementacao do repositorio com SQL puro no SQLite. */
+/**
+ * Repositorio do LADO DE ESCRITA, com SQL puro no SQLite.
+ * Usado somente pelos command handlers. As telas sao lidas pelas queries.
+ */
 @Injectable()
-export class RequisicaoSqliteRepository implements RequisicaoRepository {
+export class RequisicaoEscritaSqliteRepository implements RequisicaoEscritaRepository {
   constructor(private readonly banco: Banco) {}
 
   transacao<T>(operacao: () => T): T {
     return this.banco.transacao(operacao);
   }
 
-  // ------------------------------------------------------------------ leitura
+  // ------------------------------------------------------------------ agregado (para checar regras)
 
-  /** Uma unica query (JOIN + GROUP BY) para a lista inteira: sem N+1. */
-  listar(): RequisicaoResumo[] {
-    return this.banco.buscarTodos<RequisicaoResumo>(
-      `SELECT r.id, r.titulo, r.item, r.quantidade, r.prioridade, r.status,
-              u.nome                         AS solicitante,
-              COUNT(c.id)                    AS totalCotacoes,
-              MIN(c.valor_unitario) * r.quantidade AS valorEstimado,
-              r.criada_em                    AS criadaEm
-         FROM requisicoes r
-         JOIN usuarios u      ON u.id = r.solicitante_id
-         LEFT JOIN cotacoes c ON c.requisicao_id = r.id
-        GROUP BY r.id
-        ORDER BY r.id DESC`,
-    );
-  }
-
+  /** Carrega o agregado inteiro: a maquina de estados precisa das cotacoes e aprovacoes. */
   buscarPorId(id: number): Requisicao | null {
     const linha = this.banco.buscarUm<any>(
       `SELECT r.*, u.nome AS solicitante_nome, u.papel AS solicitante_papel
@@ -157,12 +132,14 @@ export class RequisicaoSqliteRepository implements RequisicaoRepository {
     }
   }
 
-  inserirCotacao(requisicaoId: number, dados: DadosCotacao): void {
-    this.banco.executar(
+  inserirCotacao(requisicaoId: number, dados: DadosCotacao): number {
+    const { id } = this.banco.executar(
       `INSERT INTO cotacoes (requisicao_id, fornecedor, valor_unitario, prazo_dias, observacao)
        VALUES (?, ?, ?, ?, ?)`,
       [requisicaoId, dados.fornecedor, dados.valorUnitario, dados.prazoDias, dados.observacao],
     );
+
+    return id;
   }
 
   removerCotacao(requisicaoId: number, cotacaoId: number): void {
@@ -181,23 +158,18 @@ export class RequisicaoSqliteRepository implements RequisicaoRepository {
     this.banco.executar(`UPDATE aprovacoes SET ativa = 0 WHERE requisicao_id = ? AND ativa = 1`, [requisicaoId]);
   }
 
-  inserirOrdemCompra(requisicaoId: number, cotacaoId: number, numero: string, valorTotal: number): void {
-    this.banco.executar(
+  inserirOrdemCompra(requisicaoId: number, cotacaoId: number, numero: string, valorTotal: number): number {
+    const { id } = this.banco.executar(
       `INSERT INTO ordens_compra (numero, requisicao_id, cotacao_id, valor_total) VALUES (?, ?, ?, ?)`,
       [numero, requisicaoId, cotacaoId, valorTotal],
     );
+
+    return id;
   }
 
   // ------------------------------------------------------------------ auditoria
 
-  registrarHistorico(dados: {
-    requisicaoId: number;
-    estadoAnterior: Status | null;
-    novoEstado: Status;
-    acao: Acao | 'criar';
-    autorId: number;
-    justificativa: string | null;
-  }): void {
+  registrarHistorico(dados: NovoHistorico): void {
     this.banco.executar(
       `INSERT INTO historico_status (requisicao_id, estado_anterior, novo_estado, acao, autor_id, justificativa)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -205,28 +177,10 @@ export class RequisicaoSqliteRepository implements RequisicaoRepository {
     );
   }
 
-  listarHistorico(requisicaoId: number): RegistroHistorico[] {
-    return this.banco.buscarTodos<RegistroHistorico>(
-      `SELECT h.id, h.estado_anterior AS estadoAnterior, h.novo_estado AS novoEstado, h.acao,
-              u.nome AS autor, h.justificativa, h.criado_em AS criadoEm
-         FROM historico_status h
-         JOIN usuarios u ON u.id = h.autor_id
-        WHERE h.requisicao_id = ?
-        ORDER BY h.id`,
-      [requisicaoId],
-    );
-  }
-
-  // ------------------------------------------------------------------ cadastros
+  // ------------------------------------------------------------------ dados que a maquina de estados usa
 
   buscarUsuario(id: number): Usuario | null {
     return this.banco.buscarUm<Usuario>(`SELECT id, nome, papel FROM usuarios WHERE id = ?`, [id]) ?? null;
-  }
-
-  listarUsuarios(): Usuario[] {
-    return this.banco.buscarTodos<{ id: number; nome: string; papel: Papel }>(
-      `SELECT id, nome, papel FROM usuarios ORDER BY id`,
-    );
   }
 
   /** Faixa de maior valor_minimo que ainda seja <= valor da compra. */
@@ -236,14 +190,8 @@ export class RequisicaoSqliteRepository implements RequisicaoRepository {
       [valor],
     );
 
-    return linha ? this.paraAlcada(linha) : null;
-  }
+    if (!linha) return null;
 
-  listarAlcadas(): Alcada[] {
-    return this.banco.buscarTodos<any>(`SELECT * FROM alcadas ORDER BY valor_minimo`).map((l) => this.paraAlcada(l));
-  }
-
-  private paraAlcada(linha: any): Alcada {
     return {
       id: linha.id,
       valorMinimo: linha.valor_minimo,

@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Usuario, definirUsuarioAtual, usuarioAtualId } from "@/lib/api";
-import { listarUsuarios } from "@/lib/requisicoes";
+import { definirUsuarioAtual, usuarioAtualId } from "@/lib/api";
+import { UsuarioOpcaoDto, listarUsuarios } from "@/lib/queries";
 
 /** Login simulado: troca o usuario atual e recarrega a pagina. */
 export default function SeletorUsuario() {
-  const [usuarios, setUsuarios] = useState<Usuario[]>([]);
+  const [usuarios, setUsuarios] = useState<UsuarioOpcaoDto[]>([]);
   const [atual, setAtual] = useState<number>(1);
 
   useEffect(() => {
@@ -24,7 +24,7 @@ export default function SeletorUsuario() {
       {usuarios.length === 0 && <option value={atual}>Usuário #{atual}</option>}
       {usuarios.map((u) => (
         <option key={u.id} value={u.id}>
-          {u.nome} ({u.papel})
+          {u.rotulo}
         </option>
       ))}
     </select>
